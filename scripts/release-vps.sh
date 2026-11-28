@@ -150,7 +150,14 @@ build_macos() {
   if [ -z "$installer" ] && [ "${MACOS_DRY_RUN:-0}" != 1 ]; then
     die "no « Developer ID Installer » certificate in the keychain: the package could be neither signed nor notarized (MACOS_DRY_RUN=1 builds an unsigned one that is never published)"
   fi
-  [ "${MACOS_DRY_RUN:-0}" = 1 ] || need NOTARIZATION_KEYCHAIN_PROFILE
+  if [ "${MACOS_DRY_RUN:-0}" != 1 ]; then
+    need NOTARIZATION_KEYCHAIN_PROFILE
+    # Checked before twenty minutes of compiling: a keychain profile can
+    # disappear (keychain reset, new session) and notarization then fails
+    # only at the very end.
+    xcrun notarytool history --keychain-profile "$NOTARIZATION_KEYCHAIN_PROFILE" >/dev/null 2>&1 \
+      || die "the notarytool profile « $NOTARIZATION_KEYCHAIN_PROFILE » does not work: recreate it with xcrun notarytool store-credentials \"$NOTARIZATION_KEYCHAIN_PROFILE\" --apple-id <Apple ID> --team-id <Team ID>"
+  fi
   # Without the Metal compiler (Command Line Tools only) the shaders of the
   # local model are compiled when the model is loaded instead of at build time.
   xcrun -f metal >/dev/null 2>&1 || export MISTRALRS_METAL_PRECOMPILE=0

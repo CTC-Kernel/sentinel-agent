@@ -800,13 +800,23 @@ if [ "$NOTARIZE" == "true" ]; then
         if xcrun stapler staple "$PKG_DIR/SentinelAgent-$VERSION.pkg"; then
             echo -e "${GREEN}✅ Stapling successful${NC}"
         else
-            echo -e "${YELLOW}⚠️ Stapling failed, but notarization is complete${NC}"
+            # Without a stapled ticket, Gatekeeper must reach Apple at install
+            # time and the release check (stapler validate) refuses the package.
+            echo -e "${RED}❌ Stapling failed: the package has no notarization ticket${NC}"
+            exit 68
         fi
     else
-        echo -e "${YELLOW}⚠️ Unexpected notarization status. Please check manually.${NC}"
+        # No status at all: notarytool did not submit (missing keychain
+        # profile, network, credentials). Never report this as a success.
+        echo -e "${RED}❌ Notarization did not complete (no Accepted status).${NC}"
         echo "$SUBMISSION_OUTPUT"
+        if echo "$SUBMISSION_OUTPUT" | grep -q "No Keychain password item found"; then
+            echo -e "${YELLOW}The keychain profile \"$NOTARIZATION_KEYCHAIN_PROFILE\" is missing: recreate it with${NC}"
+            echo "  xcrun notarytool store-credentials \"$NOTARIZATION_KEYCHAIN_PROFILE\" --apple-id <Apple ID> --team-id <Team ID>"
+        fi
+        exit 67
     fi
-    
+
     echo -e "${GREEN}✅ Notarization Complete!${NC}"
 fi
 
