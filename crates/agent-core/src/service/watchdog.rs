@@ -28,6 +28,54 @@ fn now_secs() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_secs()
 }
 
+/// What systemd gave the service to send its keepalives: `NOTIFY_SOCKET`,
+/// `WATCHDOG_PID`, `WATCHDOG_USEC`.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Default)]
+struct Notification {
+    socket: Option<std::ffi::OsString>,
+    pid: Option<String>,
+    usec: Option<String>,
+}
+
+static NOTIFICATION: OnceLock<Notification> = OnceLock::new();
+
+/// The variables are kept and then taken out of the environment: every
+/// command the agent runs would inherit them, and the tools of systemd 255
+/// and later (`journalctl`, `apt` through its hooks) then send their exit
+/// status to the socket, which systemd refuses and logs, several times a
+/// minute ("Got notification message from PID …, but reception only
+/// permitted for main PID").
+///
+/// # Safety
+///
+/// Changes the environment: call it while the process has a single thread,
+/// as the first statement of `main`.
+pub unsafe fn take_environment() {
+    const NAMES: [&str; 3] = ["NOTIFY_SOCKET", "WATCHDOG_PID", "WATCHDOG_USEC"];
+    let notification = Notification {
+        socket: std::env::var_os(NAMES[0]),
+        pid: std::env::var(NAMES[1]).ok(),
+        usec: std::env::var(NAMES[2]).ok(),
+    };
+    let _ = NOTIFICATION.set(notification);
+    for name in NAMES {
+        // SAFETY: the caller guarantees the process is single-threaded.
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
+/// The variables, from the environment when [`take_environment`] was not
+/// called (tests, other entry points).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn notification() -> &'static Notification {
+    NOTIFICATION.get_or_init(|| Notification {
+        socket: std::env::var_os("NOTIFY_SOCKET"),
+        pid: std::env::var("WATCHDOG_PID").ok(),
+        usec: std::env::var("WATCHDOG_USEC").ok(),
+    })
+}
+
 /// Record that the main loop is making progress. Call once per pass.
 pub fn beat() {
     LAST_BEAT.store(now_secs(), Ordering::Relaxed);
@@ -97,20 +145,17 @@ mod unix {
     }
 
     pub(super) fn start() {
-        let Some(target) = std::env::var_os("NOTIFY_SOCKET") else {
+        let notification = notification();
+        let Some(target) = notification.socket.clone() else {
             return;
         };
         // The watchdog may be meant for another process of the unit.
-        if let Ok(pid) = std::env::var("WATCHDOG_PID")
+        if let Some(pid) = notification.pid.as_deref()
             && pid.trim().parse::<u32>().ok() != Some(std::process::id())
         {
             return;
         }
-        let Some(interval) = std::env::var("WATCHDOG_USEC")
-            .ok()
-            .as_deref()
-            .and_then(keepalive_interval)
-        else {
+        let Some(interval) = notification.usec.as_deref().and_then(keepalive_interval) else {
             return;
         };
 
