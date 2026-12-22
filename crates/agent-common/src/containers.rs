@@ -83,6 +83,45 @@ impl Engine {
                 .find(|program| Path::new(program).is_file()),
         }
     }
+
+    /// Whether the agent's account may talk to the engine. Docker's daemon
+    /// socket is usually open to root and the `docker` group only: without
+    /// that right, `docker events` fails after a while, so the refusal is
+    /// told here, once, rather than at every retry. Podman has no daemon.
+    pub fn access(self) -> Result<(), String> {
+        match self {
+            Self::Docker => {
+                let Some(socket) = DOCKER_SOCKETS
+                    .iter()
+                    .copied()
+                    .find(|socket| Path::new(socket).exists())
+                else {
+                    return Ok(());
+                };
+                socket_access(socket)
+            }
+            Self::Podman => Ok(()),
+        }
+    }
+}
+
+/// Whether the socket accepts a connection from this account.
+#[cfg(unix)]
+fn socket_access(socket: &str) -> Result<(), String> {
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(format!(
+            "{socket} refuses the agent's account (permission denied): the container \
+             events are analysed once that account is in the group that owns the socket \
+             (docker), which gives it the control of the host's containers"
+        )),
+        // Another failure (a daemon that is stopping) is left to the command.
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn socket_access(_socket: &str) -> Result<(), String> {
+    Ok(())
 }
 
 /// Whether the file starts with `#!`.
@@ -278,6 +317,26 @@ pub fn inspected(json: &str) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_socket_closed_to_the_account_is_told() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docker.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let socket = path.to_string_lossy().to_string();
+        assert_eq!(socket_access(&socket), Ok(()));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root passes every permission: nothing to check then.
+        if std::os::unix::net::UnixStream::connect(&path).is_err() {
+            let error = socket_access(&socket).unwrap_err();
+            assert!(error.contains("permission denied") && error.contains("docker"));
+        }
+        // A socket nobody listens on is left to the command.
+        assert_eq!(socket_access("/nonexistent/docker.sock"), Ok(()));
+    }
 
     #[test]
     fn a_docker_command_that_is_a_script_is_podman() {

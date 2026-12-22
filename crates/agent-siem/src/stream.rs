@@ -280,6 +280,7 @@ impl LogStream {
         let program = engine
             .program()
             .ok_or_else(|| format!("{} is not installed or not running", engine.name()))?;
+        engine.access()?;
         let mut command = std::process::Command::new(program);
         command.args(container_events_arguments(engine));
         let (kind, parse): (&'static str, fn(&str) -> Option<DecodedLog>) = match engine {
