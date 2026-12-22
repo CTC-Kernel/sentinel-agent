@@ -108,6 +108,9 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    // systemd's notification socket stays with the agent, not its commands.
+    // SAFETY: first statement of main, the process is still single-threaded.
+    unsafe { service::watchdog::take_environment() };
     // Local AI: one compute thread per physical core, before any thread starts.
     #[cfg(feature = "llm")]
     // SAFETY: first statement of main, the process is still single-threaded.
